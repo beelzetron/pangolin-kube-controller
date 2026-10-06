@@ -58,6 +58,15 @@ func processNonEmptyService(cfg *config.Config, name string, raw json.RawMessage
 					logrus.Warnf("TraefikService %s gateway rewrite marshal failed: %v", name, err)
 				}
 			}
+		} else if cfg != nil && cfg.NewtGatewayServiceName != "" && isBrowserGatewayLoadBalancer(spec) {
+			if rewriteBrowserGatewayToService(spec, cfg) {
+				if b, err := json.Marshal(spec); err == nil {
+					raw = b
+					logrus.Infof("TraefikService %s: browser-gateway loadBalancer rewritten to Service %s/%s port=%d", name, cfg.NewtGatewayServiceNamespace, cfg.NewtGatewayServiceName, cfg.NewtGatewayServicePort)
+				} else {
+					logrus.Warnf("TraefikService %s browser-gateway rewrite marshal failed: %v", name, err)
+				}
+			}
 		} else if urls := extractServiceURLs(spec); len(urls) > 0 {
 			logrus.Infof("TraefikService %s servers=%v", name, urls)
 		}
@@ -219,6 +228,68 @@ func rewriteAsGatewayService(spec map[string]interface{}, cfg *config.Config) bo
 		"namespace": cfg.Namespace,
 		"kind":      "Service",
 		"port":      cfg.GatewayServicePort,
+	}
+	spec["weighted"] = map[string]interface{}{"services": []interface{}{serviceEntry}}
+	delete(spec, "loadBalancer")
+	return true
+}
+
+// browserGatewayListenPort is newt's browsergateway.ListenPort. Pangolin emits
+// browser-gateway resources on newt sites with loadBalancer.servers pointing at
+// the site's WireGuard tunnel IP on exactly this port. The Service the rewrite
+// targets must listen on a DIFFERENT port (the relay bridge, default 39998) —
+// a relay bound on 0.0.0.0:39999 would collide with the newt's own bind.
+const browserGatewayListenPort = 39999
+
+// isBrowserGatewayLoadBalancer reports whether the spec is a TraefikService
+// whose loadBalancer.servers all point at a host (typically the site's raw
+// WireGuard tunnel IP) on the browser-gateway listen port. FQDN/.svc servers
+// and any other port are left to the normal conversion paths.
+func isBrowserGatewayLoadBalancer(spec map[string]interface{}) bool {
+	lb, ok := spec["loadBalancer"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	servers, ok := lb["servers"].([]interface{})
+	if !ok || len(servers) == 0 {
+		return false
+	}
+	for _, srv := range servers {
+		srvMap, ok := srv.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		rawURL, ok := srvMap["url"].(string)
+		if !ok || rawURL == "" {
+			return false
+		}
+		parsed, err := netURLParse(rawURL)
+		if err != nil {
+			return false
+		}
+		if parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return false
+		}
+		if derivePort(parsed) != browserGatewayListenPort {
+			return false
+		}
+	}
+	return true
+}
+
+// rewriteBrowserGatewayToService rewrites a raw-IP browser-gateway loadBalancer
+// into a Traefik v3-valid weighted backend referencing the configured newt
+// gateway Service (NEWT_GATEWAY_SERVICE_*). The tunnel IP is unroutable from
+// the traefik pods; the relay Service is the routable stand-in for it.
+func rewriteBrowserGatewayToService(spec map[string]interface{}, cfg *config.Config) bool {
+	if cfg == nil || cfg.NewtGatewayServiceName == "" || cfg.NewtGatewayServiceNamespace == "" {
+		return false
+	}
+	serviceEntry := map[string]interface{}{
+		"name":      cfg.NewtGatewayServiceName,
+		"namespace": cfg.NewtGatewayServiceNamespace,
+		"kind":      "Service",
+		"port":      cfg.NewtGatewayServicePort,
 	}
 	spec["weighted"] = map[string]interface{}{"services": []interface{}{serviceEntry}}
 	delete(spec, "loadBalancer")

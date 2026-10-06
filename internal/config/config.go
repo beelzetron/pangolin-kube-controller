@@ -81,6 +81,17 @@ type Config struct {
 	GatewayServiceName string
 	GatewayServicePort int
 
+	// NewtGatewayService* name the Kubernetes Service that fronts the newt
+	// connector's browser-gateway listener (a same-pod relay sidecar bridging
+	// the connector port to a routable one). Pangolin emits browser-gateway
+	// resources on newt sites with loadBalancer.servers holding RAW-IP URLs
+	// (http://<newt-tunnel-ip>:39999); those are rewritten to a Traefik
+	// v3-valid weighted backend referencing this Service. Leave the name unset
+	// ("") to keep raw-IP loadBalancers as-is instead of rewriting them.
+	NewtGatewayServiceName      string
+	NewtGatewayServiceNamespace string
+	NewtGatewayServicePort      int
+
 	MetricsAddr              string
 	DisableLivez             bool
 	EnablePprof              bool

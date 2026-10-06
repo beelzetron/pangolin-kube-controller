@@ -64,6 +64,10 @@ func newDefaults() *Config {
 		GatewayServiceName: envString("GATEWAY_SERVICE_NAME", ""),
 		GatewayServicePort: envInt("GATEWAY_SERVICE_PORT", 3002),
 
+		NewtGatewayServiceName:      envString("NEWT_GATEWAY_SERVICE_NAME", ""),
+		NewtGatewayServiceNamespace: envString("NEWT_GATEWAY_SERVICE_NAMESPACE", envString("TARGET_NAMESPACE", "pangolin")),
+		NewtGatewayServicePort:      envInt("NEWT_GATEWAY_SERVICE_PORT", 39998),
+
 		MetricsAddr:              envString("METRICS_ADDR", ":9090"),
 		DisableLivez:             envBool("DISABLE_LIVEZ", false),
 		EnablePprof:              envBool("ENABLE_PPROF", false),

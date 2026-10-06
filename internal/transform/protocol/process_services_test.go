@@ -76,6 +76,93 @@ func TestProcessServicesMultipleEntries(t *testing.T) {
 	require.Contains(t, result, "svc-b")
 }
 
+// ---- raw-IP browser-gateway rewrite (newt sites) ----------------------------
+
+func TestProcessServicesRawIPBrowserGatewayRewritten(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{
+		NewtGatewayServiceName:      "newt-gw",
+		NewtGatewayServiceNamespace: "pangolin",
+		NewtGatewayServicePort:      39998,
+	}
+	// Pangolin's shape for browser-gateway resources on newt sites: the site's
+	// WireGuard tunnel IP on the browser-gateway listen port (39999).
+	raw := json.RawMessage(`{"loadBalancer":{"servers":[{"url":"http://100.89.128.8:39999"}]}}`)
+	services := map[string]json.RawMessage{"bg-r3-ssh-service": raw}
+	result := ProcessServices(cfg, services)
+
+	var spec map[string]interface{}
+	require.NoError(t, json.Unmarshal(result["bg-r3-ssh-service"], &spec))
+	require.NotContains(t, spec, "loadBalancer", "the raw-IP loadBalancer must be rewritten away")
+	require.Contains(t, spec, "weighted")
+	weighted := spec["weighted"].(map[string]interface{})
+	entry := weighted["services"].([]interface{})[0].(map[string]interface{})
+	require.Equal(t, "newt-gw", entry["name"])
+	require.Equal(t, "pangolin", entry["namespace"])
+	require.Equal(t, "Service", entry["kind"])
+	require.Equal(t, float64(39998), entry["port"])
+}
+
+func TestProcessServicesRawIPBrowserGatewayNoConfigPassthrough(t *testing.T) {
+	t.Parallel()
+
+	// No NEWT_GATEWAY_SERVICE_NAME → upstream behavior: pass through unchanged.
+	raw := json.RawMessage(`{"loadBalancer":{"servers":[{"url":"http://100.89.128.8:39999"}]}}`)
+	services := map[string]json.RawMessage{"bg-r3-ssh-service": raw}
+	result := ProcessServices(&config.Config{}, services)
+
+	var spec map[string]interface{}
+	require.NoError(t, json.Unmarshal(result["bg-r3-ssh-service"], &spec))
+	require.Contains(t, spec, "loadBalancer")
+	require.NotContains(t, spec, "weighted")
+}
+
+func TestProcessServicesOtherPortNotRewritten(t *testing.T) {
+	t.Parallel()
+
+	// A raw-IP server on a port that is not the browser-gateway listen port is
+	// a real target — never rewritten to the gateway Service.
+	cfg := &config.Config{
+		NewtGatewayServiceName:      "newt-gw",
+		NewtGatewayServiceNamespace: "pangolin",
+		NewtGatewayServicePort:      39998,
+	}
+	raw := json.RawMessage(`{"loadBalancer":{"servers":[{"url":"http://192.168.1.50:8080"}]}}`)
+	services := map[string]json.RawMessage{"real-target": raw}
+	result := ProcessServices(cfg, services)
+
+	var spec map[string]interface{}
+	require.NoError(t, json.Unmarshal(result["real-target"], &spec))
+	require.Contains(t, spec, "loadBalancer")
+	require.NotContains(t, spec, "weighted")
+}
+
+func TestProcessServicesEmptyLoadBalancerGatewaySynthesis(t *testing.T) {
+	t.Parallel()
+
+	// Regression for the fix1 leg: empty loadBalancer.servers (browser gateway
+	// on non-newt sites) synthesizes a weighted backend to the Pangolin app
+	// Service when GATEWAY_SERVICE_NAME is set.
+	cfg := &config.Config{
+		Namespace:          "pangolin",
+		GatewayServiceName: "pangolin",
+		GatewayServicePort: 3002,
+	}
+	raw := json.RawMessage(`{"loadBalancer":{"servers":[]}}`)
+	services := map[string]json.RawMessage{"bg-r3-ui-service": raw}
+	result := ProcessServices(cfg, services)
+
+	var spec map[string]interface{}
+	require.NoError(t, json.Unmarshal(result["bg-r3-ui-service"], &spec))
+	require.NotContains(t, spec, "loadBalancer")
+	require.Contains(t, spec, "weighted")
+	weighted := spec["weighted"].(map[string]interface{})
+	entry := weighted["services"].([]interface{})[0].(map[string]interface{})
+	require.Equal(t, "pangolin", entry["name"])
+	require.Equal(t, float64(3002), entry["port"])
+}
+
 // ---- kubeServiceTarget.equals -----------------------------------------------
 
 func TestKubeServiceTargetEqualsIdentical(t *testing.T) {

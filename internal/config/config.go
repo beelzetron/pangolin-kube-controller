@@ -76,6 +76,22 @@ type Config struct {
 	TraefikLBScheme string
 	TraefikLBPort   string
 
+	// GatewayServiceName/Port name the Service that serves the Pangolin app
+	// frontend. Used to synthesize a backend when Pangolin emits an empty
+	// loadBalancer.servers list for browser-gateway resources (SSH/RDP/VNC).
+	// Empty name keeps the legacy TRAEFIK_LB_URL fallback.
+	GatewayServiceName string
+	GatewayServicePort int
+
+	// NewtGatewayService* name the Service that fronts the newt connector's
+	// browser-gateway relay. Pangolin emits browser-gateway resources on newt
+	// sites with raw tunnel-IP URLs (http://<tunnel-ip>:39999); that IP lives
+	// inside the newt pod netns and is unroutable from Traefik pods. When the
+	// name is set, those servers are rewritten to this Service.
+	NewtGatewayServiceName      string
+	NewtGatewayServiceNamespace string
+	NewtGatewayServicePort      int
+
 	MetricsAddr              string
 	DisableLivez             bool
 	EnablePprof              bool

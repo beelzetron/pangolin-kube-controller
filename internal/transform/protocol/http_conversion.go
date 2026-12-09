@@ -71,16 +71,29 @@ func transformHTTPService(cfg *config.Config, namespace, name string, raw json.R
 		}
 	}
 	if len(spec) == 0 {
-		// Legacy behaviour: an empty service is pointed at TRAEFIK_LB_URL.
-		fallback := getTraefikEnvURL(cfg)
-		if fallback == "" {
-			return nil, nil, nil, fmt.Errorf("service %s has an empty spec and TRAEFIK_LB_URL/TRAEFIK_LB_IP are not set", name)
+		if cfg != nil && cfg.GatewayServiceName != "" {
+			spec = gatewayFallbackSpec(cfg)
+			logrus.Infof("TraefikService %s: empty spec, using gateway Service %s/%s port=%d", name, cfg.Namespace, cfg.GatewayServiceName, cfg.GatewayServicePort)
+		} else {
+			// Legacy behaviour: an empty service is pointed at TRAEFIK_LB_URL.
+			fallback := getTraefikEnvURL(cfg)
+			if fallback == "" {
+				return nil, nil, nil, fmt.Errorf("service %s has an empty spec and TRAEFIK_LB_URL/TRAEFIK_LB_IP are not set", name)
+			}
+			spec = map[string]interface{}{"loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"url": fallback}}}}
+			logrus.Infof("TraefikService %s: empty spec, using fallback server %s", name, fallback)
 		}
-		spec = map[string]interface{}{"loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"url": fallback}}}}
-		logrus.Infof("TraefikService %s: empty spec, using fallback server %s", name, fallback)
 	}
 
 	if lb, ok := spec["loadBalancer"].(map[string]interface{}); ok {
+		if cfg != nil && cfg.NewtGatewayServiceName != "" && isBrowserGatewayLoadBalancer(lb) {
+			ns := cfg.NewtGatewayServiceNamespace
+			if ns == "" {
+				ns = cfg.Namespace
+			}
+			lb["servers"] = []interface{}{map[string]interface{}{"url": gatewayServiceURL(cfg.NewtGatewayServiceName, ns, cfg.NewtGatewayServicePort)}}
+			logrus.Infof("TraefikService %s: browser-gateway loadBalancer rewritten to Service %s/%s port=%d", name, ns, cfg.NewtGatewayServiceName, cfg.NewtGatewayServicePort)
+		}
 		return buildLoadBalancerService(namespace, name, lb)
 	}
 	for _, kind := range []string{"weighted", "mirroring", "failover", "highestRandomWeight"} {
@@ -91,6 +104,50 @@ func transformHTTPService(cfg *config.Config, namespace, name string, raw json.R
 		}
 	}
 	return nil, nil, nil, fmt.Errorf("service %s: no loadBalancer, weighted, mirroring, failover or highestRandomWeight section", name)
+}
+
+// browserGatewayListenPort is newt's browser-gateway listen port. Pangolin
+// emits browser-gateway resources on newt sites with loadBalancer.servers
+// pointing at the site's WireGuard tunnel IP on exactly this port. The relay
+// Service must listen on a different port (default 39998), because a relay
+// bound on 0.0.0.0:39999 would collide with newt's own bind.
+const browserGatewayListenPort = 39999
+
+func gatewayServiceURL(name, namespace string, port int) string {
+	return fmt.Sprintf("http://%s.%s.svc:%d", name, namespace, port)
+}
+
+func gatewayFallbackSpec(cfg *config.Config) map[string]interface{} {
+	ns := cfg.Namespace
+	if ns == "" {
+		ns = "pangolin"
+	}
+	return map[string]interface{}{"loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"url": gatewayServiceURL(cfg.GatewayServiceName, ns, cfg.GatewayServicePort)}}}}
+}
+
+// isBrowserGatewayLoadBalancer reports whether every server of the
+// loadBalancer points at the browser-gateway listen port. FQDN and .svc
+// servers, and any other port, keep the normal conversion path.
+func isBrowserGatewayLoadBalancer(lb map[string]interface{}) bool {
+	servers, ok := lb["servers"].([]interface{})
+	if !ok || len(servers) == 0 {
+		return false
+	}
+	for _, srv := range servers {
+		m, ok := srv.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		rawURL, ok := m["url"].(string)
+		if !ok || rawURL == "" {
+			return false
+		}
+		parsed, err := backend.ParseURL(rawURL)
+		if err != nil || parsed.Port != browserGatewayListenPort {
+			return false
+		}
+	}
+	return true
 }
 
 func buildLoadBalancerService(namespace, name string, lb map[string]interface{}) (json.RawMessage, []*corev1.Service, []*discoveryv1.EndpointSlice, error) {
